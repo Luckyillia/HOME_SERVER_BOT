@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 import requests
 import urllib3
 
+from . import mcping
 from .config import (MONITOR_INTERVAL, MONITOR_RETRIES, SSL_WARN_DAYS, STARTUP_GRACE)
 from .db import ex, get_setting, q, set_setting
 from .dockerx import containers, health
@@ -18,12 +19,13 @@ from .util import default_gateway, dur, esc, fmt_ts, lan_ip, run
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 START = time.time()
-KINDS = ("http", "tcp", "ping", "docker")
+KINDS = ("http", "tcp", "ping", "docker", "mc")
 COLS = "id,name,kind,target,link,enabled,state,since,fails,ssl_days"
 USAGE = ("Использование:\n"
          "<code>/monitor add http http://127.0.0.1:3000 Имя</code>\n"
          "<code>/monitor add tcp 127.0.0.1:5432 Postgres</code>\n"
          "<code>/monitor add ping 192.168.100.1 Роутер</code>\n"
+         "<code>/monitor add mc 127.0.0.1:25565 Minecraft</code>\n"
          "<code>/monitor add docker имя_контейнера</code>\n"
          "<code>/monitor del|pause|resume номер</code>")
 
@@ -80,6 +82,10 @@ def check(m, dc):
             with socket.create_connection((host, int(port)), timeout=5):
                 pass
             return True, _ms(t0), "TCP OK"
+        if kind == "mc":
+            host, port = target.rsplit(":", 1)
+            st = mcping.slp(host, int(port), timeout=6)
+            return True, st["latency_ms"], f"{st['online']}/{st['max']} игроков"
         if kind == "ping":
             r = run(["ping", "-c", "1", "-W", "2", target], timeout=6)
             mt = re.search(r"time[=<]([\d.]+)", r.stdout)
@@ -315,8 +321,8 @@ def monitor_cmd(args):
         target, name = rest[0], " ".join(rest[1:]) or None
         if kind == "http" and not target.startswith("http"):
             target = "http://" + target
-        if kind == "tcp" and (":" not in target or not target.rsplit(":", 1)[1].isdigit()):
-            return "❌ Для tcp нужен адрес вида host:port"
+        if kind in ("tcp", "mc") and (":" not in target or not target.rsplit(":", 1)[1].isdigit()):
+            return "❌ Для tcp и mc нужен адрес вида host:port"
         mid, _ = ex("INSERT INTO monitors(name,kind,target,link) VALUES (?,?,?,?)",
                     (name or _default_name(kind, target), kind, target, target if kind == "http" else ""))
         return f"✅ Монитор <b>#{mid}</b> добавлен. Первая проверка — в течение минуты."

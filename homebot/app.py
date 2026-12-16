@@ -5,7 +5,7 @@ import time
 
 import requests
 
-from . import dockerx, monitors, network, panel, system, tools, ui
+from . import backups, dockerx, minecraft, monitors, network, panel, system, tools, ui
 from .config import API, CHAT_ID, REPORT_HOUR
 from .db import init_db
 from .tg import send, set_commands
@@ -71,7 +71,8 @@ def main():
     set_commands(ui.COMMANDS)
     for fn in (system.metrics_watch, system.smart_watch, dockerx.docker_watch, dockerx.image_watch,
                monitors.monitor_loop, network.devices_watch, network.ssh_watch,
-               network.ssh_flush_loop, tools.reminders_watch, report_watch):
+               network.ssh_flush_loop, tools.reminders_watch, report_watch, minecraft.mc_watch,
+               backups.backups_watch):
         threading.Thread(target=fn, daemon=True).start()
     if ui.keyboard_enabled():
         send("🟢 Бот запущен. Нажми «🏠 Главная»", ui.MAIN_KB)

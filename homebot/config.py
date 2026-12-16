@@ -39,3 +39,20 @@ SSL_WARN_DAYS = 14
 # --- обновления образов (замена Diun)
 IMAGE_CHECK_HOURS = 6
 IMAGE_IGNORE = set()              # например {"postgres:14"}
+
+# --- Minecraft (контейнер itzg/minecraft-server)
+MC_CONTAINER = os.environ.get("MC_CONTAINER", "")  # пусто — искать контейнеры с образом minecraft-server
+MC_DATA_DIR = os.environ.get("MC_DATA_DIR", "")    # папка /data на хосте, если сама не определилась
+MC_HOST = os.environ.get("MC_HOST", "")            # адрес опроса статуса (по умолчанию — из docker inspect)
+MC_PORT = os.environ.get("MC_PORT", "")
+MC_POLL = 30                  # секунд между опросами сервера
+MC_TPS_WARN = 15              # TPS ниже этого значения три опроса подряд — предупреждение
+MC_NOTIFY_JOIN = True         # сообщать, когда игрок зашёл/вышел (без звука)
+MC_NOTIFY_DEATH = False       # сообщать о смертях игроков
+MC_NOTIFY_ADV = False         # сообщать о достижениях
+MC_LOG_CHAT = True            # сохранять чат сервера в историю событий
+MC_BACKUP_CONTAINER = os.environ.get("MC_BACKUP_CONTAINER", "mc-backup")  # контейнер itzg/mc-backup (restic)
+BACKUP_STALE_HOURS = 6        # предупреждать, если новой копии нет дольше этого, а игроки заходили
+# Правила хранения для очистки: берутся из PRUNE_RESTIC_RETENTION контейнера mc-backup, а если их там нет — отсюда
+BACKUP_KEEP = "--keep-hourly 24 --keep-daily 7 --keep-weekly 4 --keep-monthly 3"
+BACKUP_PRUNE_HOUR = 4         # во сколько проходит автоочистка (если включена кнопкой)

@@ -42,6 +42,8 @@ def containers():
 
 def health(c):
     low = c["status"].lower()
+    if c["state"] == "exited" and "(0)" in low:
+        return "off"  # остановлен штатно (например, игровой сервер) — не авария
     if c["state"] == "running" and "unhealthy" not in low and "starting" not in low:
         return "ok"
     if c["state"] in ("running", "restarting"):
@@ -50,7 +52,7 @@ def health(c):
 
 
 def mark(c):
-    return {"ok": "🟢", "warn": "🟡", "down": "🔴"}[health(c)]
+    return {"ok": "🟢", "warn": "🟡", "down": "🔴", "off": "⚪"}[health(c)]
 
 
 def inspect(name):
@@ -77,7 +79,7 @@ def stats(name=None):
 def docker_summary():
     cs = containers()
     running = sum(1 for c in cs if c["state"] == "running")
-    bad = [c for c in cs if health(c) != "ok" and c["name"] not in DOCKER_IGNORE]
+    bad = [c for c in cs if health(c) not in ("ok", "off") and c["name"] not in DOCKER_IGNORE]
     return len(cs), running, bad
 
 
@@ -240,9 +242,18 @@ def follow_logs(name, seconds=180):
 def container_action(name, action):
     if action not in ("start", "stop", "restart"):
         return "❌ Неизвестное действие"
-    if name not in [c["name"] for c in containers()]:
+    c = next((x for x in containers() if x["name"] == name), None)
+    if not c:
         return f"❌ Нет контейнера {esc(name)}"
-    r = run(["docker", action, name], timeout=120)
+    cmd, wait = ["docker", action, name], 120
+    if action in ("stop", "restart") and c["state"] == "running" and "minecraft-server" in c["image"].lower():
+        # Minecraft: сохраняем мир и даём до 3 минут на остановку (Docker по умолчанию убивает Java через 10 с)
+        try:
+            run(["docker", "exec", name, "rcon-cli", "save-all", "flush"], timeout=90)
+        except subprocess.TimeoutExpired:
+            pass
+        cmd, wait = ["docker", action, "-t", "180", name], 240
+    r = run(cmd, timeout=wait)
     verb = {"start": "запущен", "stop": "остановлен", "restart": "перезапущен"}[action]
     if r.returncode == 0:
         return f"✅ <b>{esc(name)}</b> {verb}"
@@ -314,6 +325,8 @@ def parse_image(ref):
         registry, repo = parts[0], "/".join(parts[1:])
     else:
         registry, repo = "docker.io", ref
+    if registry == "lscr.io":  # LinuxServer: просто перенаправление на ghcr.io
+        registry = "ghcr.io"
     if registry in ("docker.io", "index.docker.io"):
         registry = "registry-1.docker.io"
         if "/" not in repo:
@@ -479,7 +492,7 @@ def docker_watch():
                 name = c["name"]
                 if name in DOCKER_IGNORE:
                     continue
-                if health(c) == "ok":
+                if health(c) in ("ok", "off"):
                     bad_count[name] = 0
                     if name in alerted:
                         alerted.discard(name)

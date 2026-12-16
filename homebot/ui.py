@@ -6,28 +6,21 @@ import time
 
 import psutil
 
-from . import dockerx, integrations, monitors, network, panel, system, tools
+from . import dockerx, integrations, mcui, minecraft, monitors, network, panel, system, tools
 from .config import DISKS, LOG_BLOCKLIST
 from .db import get_setting, set_setting
+from .kb import B, rows_of
 from .tg import answer_callback, delete, send, send_document
 from .util import dur, esc, icon, norm
 
 # ------------------------------------------------------------ клавиатуры
 
 MAIN_KB = {"keyboard": [["🏠 Главная", "📊 Статус", "🐳 Docker"],
-                        ["🔔 Мониторинг", "📜 Логи", "🧰 Ещё"]],
+                        ["🔔 Мониторинг", "📜 Логи", "🎮 Minecraft", "🧰 Ещё"]],
            "resize_keyboard": True, "is_persistent": True}
 BUTTONS = {norm(label): key for label, key in [
     ("🏠 Главная", "home"), ("📊 Статус", "status"), ("🐳 Docker", "docker"),
-    ("🔔 Мониторинг", "monitors"), ("📜 Логи", "lg"), ("🧰 Ещё", "more")]}
-
-
-def B(text, data):
-    return {"text": text, "callback_data": data}
-
-
-def rows_of(buttons, per=2):
-    return [buttons[i:i + per] for i in range(0, len(buttons), per)]
+    ("🔔 Мониторинг", "monitors"), ("📜 Логи", "lg"), ("🎮 Minecraft", "mc"), ("🧰 Ещё", "more")]}
 
 
 def nav(rows, key, arg):
@@ -40,7 +33,7 @@ def nav(rows, key, arg):
 # ------------------------------------------------------------ экраны
 # Каждый экран: функция(arg) -> (html-текст, ряды кнопок). Кнопка «s:<экран>:<arg>» открывает экран.
 
-SCREENS = {}
+SCREENS = dict(mcui.SCREENS)  # экраны Minecraft живут в mcui.py
 
 
 def screen(name):
@@ -104,6 +97,12 @@ def s_home(arg):
     except Exception:
         lines.append("🐳 Docker недоступен")
     try:
+        mc_line = minecraft.summary_line()
+        if mc_line:
+            lines.append(mc_line)
+    except Exception:
+        pass
+    try:
         lines.append(f"📦 Обновления: система {len(system.upgradable())} · образы {dockerx.outdated_count()}")
     except Exception:
         pass
@@ -111,7 +110,8 @@ def s_home(arg):
     lines.append(f"⏱ Аптайм: {d} д {h} ч {m} мин")
     rows = [[B("📊 Статус", "s:status:"), B("🐳 Docker", "s:docker:"), B("🔔 Мониторинг", "s:monitors:")],
             [B("📜 Логи", "s:lg:"), B("⬆️ Образы", "s:images:"), B("📦 Система", "s:updates:")],
-            [B("🔗 Сервисы", "s:services:"), B("🖥 Устройства", "s:devices:"), B("🧰 Ещё", "s:more:")]]
+            [B("🔗 Сервисы", "s:services:"), B("🖥 Устройства", "s:devices:"), B("🧰 Ещё", "s:more:")],
+            [B("🎮 Minecraft", "s:mc:")]]
     return "\n".join(lines), rows
 
 
@@ -120,7 +120,7 @@ def s_more(arg):
     rows = [[B("📸 Immich", "s:immich:"), B("🕳 Pi-hole", "s:pihole:"), B("📈 График", "x:graph:6")],
             [B("📝 Заметки", "s:notes:"), B("✅ Задачи", "s:todos:"), B("⏰ Напоминания", "s:reminders:")],
             [B("💽 SMART", "s:smart:"), B("🌡 Температуры", "s:temp:"), B("🔑 Входы", "s:logins:")],
-            [B("💻 CPU", "s:cpu:"), B("🧠 RAM", "s:ram:"), B("🌐 Сеть", "s:net:")],
+            [B("💻 CPU", "s:cpu:"), B("🧠 RAM", "s:ram:"), B("💾 Диски", "s:disk:"), B("🌐 Сеть", "s:net:")],
             [B("⏱ Аптайм", "s:uptime:"), B("💡 Включить ПК", "x:wake"), B("⌨️ Кнопки", "x:kb:toggle")],
             [B("❓ Помощь", "s:help:")]]
     return "🧰 <b>Ещё</b>\nВсе разделы бота.", rows
@@ -271,6 +271,8 @@ COMMANDS = [
     ("remind", "⏰ /remind 30m текст"), ("reminders", "⏰ Напоминания"),
     ("delremind", "🗑 /delremind номер"), ("wake", "💡 Включить ПК (Wake-on-LAN)"),
     ("keyboard", "⌨️ Нижние кнопки: /keyboard on|off"), ("ping", "🏓 Проверка связи"),
+    ("mc", "🎮 Minecraft-сервер: /mc [имя]"), ("mcsay", "📣 /mcsay текст игрокам"),
+    ("mcc", "⌨️ /mcc RCON-команда"),
     ("dice", "🎲 Кубик"), ("coin", "🪙 Орёл или решка"), ("cancel", "✖ Отменить ввод"),
     ("help", "❓ Список команд"),
 ]
@@ -282,6 +284,7 @@ WITH_ARGS = {
     "note": tools.note_cmd, "delnote": tools.delnote_cmd, "todo": tools.todo_cmd,
     "done": tools.done_cmd, "remind": tools.remind_cmd, "delremind": tools.delremind_cmd,
     "name": network.name_cmd, "smarttest": lambda a: system.smarttest_text(*a[:2]),
+    "mcsay": mcui.cmd_say, "mcc": mcui.cmd_rcon,
 }
 
 
@@ -319,6 +322,8 @@ def handle_command(cmd, args):
     elif cmd == "cancel":
         PENDING.clear()
         reply("✖ Отменено")
+    elif cmd == "mc":
+        show("mc", args[0] if args else "")
     elif cmd in CMD_SCREENS:
         show(CMD_SCREENS[cmd])
     elif cmd == "help":
@@ -379,10 +384,14 @@ ASK_PROMPTS = {"note": "📝 Отправь текст заметки (или /c
                "todo": "✅ Отправь текст задачи (или /cancel)",
                "remind": "⏰ Отправь время и текст, например: <code>30m выпить воды</code> или "
                          "<code>18:30 созвон</code> (или /cancel)"}
+ASK_PROMPTS.update(mcui.ASK_PROMPTS)
 
 
 def handle_pending(text):
-    kind = PENDING.pop("kind")
+    kind, arg = PENDING.pop("kind"), PENDING.pop("arg", "")
+    if kind in mcui.PENDING_FUNCS:  # ввод для Minecraft: сообщение, RCON-команда, ник
+        reply(mcui.PENDING_FUNCS[kind](text.split(), arg))
+        return
     fn = {"note": tools.note_cmd, "todo": tools.todo_cmd, "remind": tools.remind_cmd}[kind]
     res = fn(text.split())
     if res.startswith("❌") or res.startswith("Используй"):
@@ -425,6 +434,16 @@ def refresh(mid, key, arg="", prefix=""):
 def handle_action(mid, cb_id, data):
     p = data.split(":")
     cmd = p[0]
+    mc = mcui.action(p)  # кнопки Minecraft обрабатывает mcui.py
+    if mc:
+        if mc[0] == "screen":
+            refresh(mid, mc[1], mc[2], mc[3])
+        elif mc[0] == "text":
+            panel.put_text(mc[1], mc[2])
+        elif mc[0] == "ask":
+            PENDING["kind"], PENDING["arg"] = mc[1], mc[2]
+            reply(mcui.ASK_PROMPTS[mc[1]])
+        return
     if cmd == "a":  # подтверждение действия над контейнером
         text, markup = confirm_action(p[1], p[2])
         panel.put_text(text, markup)
@@ -496,6 +515,7 @@ def handle_callback(cb):
     data = cb.get("data", "")
     mid = cb["message"]["message_id"]
     answer_callback(cb["id"])
+    panel.opened_from(mid)  # нажато на отчёте/алерте → панель пересоздастся внизу чата
     if data != "x:fs" and not data.startswith("x:live:"):
         dockerx.cancel_follows()
     try:

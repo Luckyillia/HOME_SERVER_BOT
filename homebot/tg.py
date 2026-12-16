@@ -28,13 +28,17 @@ def _plain(text):
     return html.unescape(re.sub(r"<[^>]+>", "", text))
 
 
-def send(text, markup=None):
-    """Отправляет сообщение (длинное режет на части). Возвращает message_id последней части."""
+def send(text, markup=None, silent=False):
+    """Отправляет сообщение (длинное режет на части). Возвращает message_id последней части.
+
+    silent=True — без звука и вибрации (так пересоздаётся панель)."""
     mid = None
     parts = chunks(text)
     for i, part in enumerate(parts):
         payload = dict(chat_id=CHAT_ID, text=part, parse_mode="HTML",
                        disable_web_page_preview=True)
+        if silent:
+            payload["disable_notification"] = True
         if markup and i == len(parts) - 1:
             payload["reply_markup"] = markup
         r = tg("sendMessage", **payload)
@@ -86,10 +90,11 @@ def send_photo(buf, caption="", markup=None):
 
 
 def delete(mid):
+    """True, если сообщение удалено. Telegram не удаляет сообщения старше 48 часов."""
     try:
-        tg("deleteMessage", chat_id=CHAT_ID, message_id=mid)
+        return tg("deleteMessage", chat_id=CHAT_ID, message_id=mid).status_code == 200
     except requests.RequestException:
-        pass
+        return False
 
 
 def send_document(content, filename, caption=""):

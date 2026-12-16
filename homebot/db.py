@@ -64,6 +64,14 @@ def init_db():
         id INTEGER PRIMARY KEY AUTOINCREMENT, monitor_id INTEGER, start INTEGER,
         end INTEGER, msg TEXT);
 
+    -- Minecraft: события и сессии игроков
+    CREATE TABLE IF NOT EXISTS mc_events(
+        ts INTEGER, server TEXT, kind TEXT, player TEXT, detail TEXT);
+    CREATE INDEX IF NOT EXISTS mc_events_idx ON mc_events(server, ts);
+    CREATE TABLE IF NOT EXISTS mc_sessions(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, server TEXT, player TEXT, joined INTEGER, left INTEGER);
+    CREATE INDEX IF NOT EXISTS mc_sessions_idx ON mc_sessions(server, left);
+
     -- обновления образов (Diun)
     CREATE TABLE IF NOT EXISTS image_state(
         image TEXT PRIMARY KEY, remote TEXT, notified TEXT, checked INTEGER,
