@@ -6,7 +6,7 @@ import time
 
 import psutil
 
-from . import dockerx, integrations, mcui, minecraft, monitors, network, panel, system, tools
+from . import dockerx, integrations, kettle, mcui, minecraft, monitors, network, panel, system, tools
 from .config import DISKS, LOG_BLOCKLIST
 from .db import get_setting, set_setting
 from .kb import B, rows_of
@@ -122,7 +122,7 @@ def s_more(arg):
             [B("💽 SMART", "s:smart:"), B("🌡 Температуры", "s:temp:"), B("🔑 Входы", "s:logins:")],
             [B("💻 CPU", "s:cpu:"), B("🧠 RAM", "s:ram:"), B("💾 Диски", "s:disk:"), B("🌐 Сеть", "s:net:")],
             [B("⏱ Аптайм", "s:uptime:"), B("💡 Включить ПК", "x:wake"), B("⌨️ Кнопки", "x:kb:toggle")],
-            [B("❓ Помощь", "s:help:")]]
+            [B("☕ Чайник", "s:kettle:"), B("❓ Помощь", "s:help:")]]
     return "🧰 <b>Ещё</b>\nВсе разделы бота.", rows
 
 
@@ -251,6 +251,24 @@ def s_reminders(arg):
     return text, rows_of([B(f"🗑 #{i}", f"x:dr:{i}") for i in ids], 4) + [_add_row("remind")]
 
 
+# ---- Чайник (Home Assistant)
+
+@screen("kettle")
+def s_kettle(arg):
+    try:
+        k = kettle.read()
+    except kettle.KettleError as e:
+        return f"☕ <b>Чайник</b>\n\n❌ {esc(e)}", []
+    rows = []
+    if k["online"]:
+        if k["busy"]:
+            rows.append([B("⏹ Стоп", "x:kstop")])
+        else:
+            temps = [t for t in kettle.PRESETS if k["tmin"] <= t <= k["tmax"]]
+            rows += rows_of([B(f"🔥 {t} °C", f"x:kst:{t}") for t in temps], 3)
+    return kettle.screen_text(k), rows
+
+
 # ------------------------------------------------------------ команды
 
 COMMANDS = [
@@ -273,13 +291,13 @@ COMMANDS = [
     ("keyboard", "⌨️ Нижние кнопки: /keyboard on|off"), ("ping", "🏓 Проверка связи"),
     ("mc", "🎮 Minecraft-сервер: /mc [имя]"), ("mcsay", "📣 /mcsay текст игрокам"),
     ("mcc", "⌨️ /mcc RCON-команда"),
-    ("dice", "🎲 Кубик"), ("coin", "🪙 Орёл или решка"), ("cancel", "✖ Отменить ввод"),
+    ("kettle", "☕ Чайник"), ("dice", "🎲 Кубик"), ("coin", "🪙 Орёл или решка"), ("cancel", "✖ Отменить ввод"),
     ("help", "❓ Список команд"),
 ]
 
 CMD_SCREENS = {k: k for k in ("status", "docker", "dstats", "images", "monitors", "services", "updates",
                               "immich", "pihole", "cpu", "ram", "disk", "temp", "net", "smart",
-                              "devices", "logins", "uptime", "notes", "todos", "reminders", "more")}
+                              "devices", "logins", "uptime", "notes", "todos", "reminders", "more", "kettle")}
 WITH_ARGS = {
     "note": tools.note_cmd, "delnote": tools.delnote_cmd, "todo": tools.todo_cmd,
     "done": tools.done_cmd, "remind": tools.remind_cmd, "delremind": tools.delremind_cmd,
@@ -507,6 +525,19 @@ def handle_action(mid, cb_id, data):
         reply(ASK_PROMPTS[p[1]])
     elif cmd == "wake":
         reply(network.wake_text())
+    elif cmd == "kst":  # чайник: подтверждение перед включением
+        try:
+            t = kettle.check_temp(p[1] if len(p) > 1 else "")
+        except kettle.KettleError as e:
+            refresh(mid, "kettle", "", f"❌ {esc(e)}")
+        else:
+            panel.put_text(f"❓ Включить чайник и нагреть до <b>{t} °C</b>?\n"
+                           "⚠️ Проверь, что в нём есть вода.",
+                           {"inline_keyboard": [[B("✅ Включить", f"x:ksy:{t}"), B("✖ Отмена", "s:kettle:")]]})
+    elif cmd == "ksy":
+        refresh(mid, "kettle", "", kettle.safe(kettle.start, p[1] if len(p) > 1 else ""))
+    elif cmd == "kstop":
+        refresh(mid, "kettle", "", kettle.safe(kettle.stop))
     elif cmd == "kb":
         set_keyboard(not keyboard_enabled())
 

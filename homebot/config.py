@@ -56,3 +56,8 @@ BACKUP_STALE_HOURS = 6        # предупреждать, если новой 
 # Правила хранения для очистки: берутся из PRUNE_RESTIC_RETENTION контейнера mc-backup, а если их там нет — отсюда
 BACKUP_KEEP = "--keep-hourly 24 --keep-daily 7 --keep-weekly 4 --keep-monthly 3"
 BACKUP_PRUNE_HOUR = 4         # во сколько проходит автоочистка (если включена кнопкой)
+
+# --- Умный чайник (Home Assistant + интеграция Tuya Local)
+HA_URL = os.environ.get("HA_URL", "http://127.0.0.1:8123")
+HA_TOKEN = os.environ.get("HA_TOKEN", "")
+KETTLE_PREFIX = os.environ.get("KETTLE_PREFIX", "kukhnia_kettle")  # общая часть имён сущностей чайника в HA

@@ -1,0 +1,118 @@
+--- tests/conftest.py	2026-11-15 22:55:50.405004424 +0000
++++ tests/conftest.py	2026-11-15 22:55:50.407751958 +0000
+@@ -2,6 +2,7 @@
+ 
+ Ничего из этого не требует настоящих сервисов, сети или прав root.
+ """
++import datetime
+ import json
+ import os
+ import socket
+@@ -32,6 +33,7 @@
+          ports="0.0.0.0:25565->25565/tcp"),
+     dict(name="minecraft", image="itzg/minecraft-server:latest", state="exited",
+          status="Exited (0) 32 hours ago", ports=""),
++    dict(name="mc-backup", image="itzg/mc-backup:latest", state="running", status="Up 3 hours", ports=""),
+ ]
+ MC_LOG_BODY = ("[05Nov2026 12:00:00.000] [Server thread/INFO] [net.minecraft.server.MinecraftServer/]: Starting\n"
+                "[05Nov2026 12:00:05.000] [Server thread/ERROR] [mod/]: Something went wrong\n")
+@@ -54,9 +56,29 @@
+         pass
+ 
+ 
++def _iso(offset):
++    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=offset)).strftime(
++        "%Y-%m-%dT%H:%M:%S.%f") + "000Z"
++
++
++def make_snaps():
++    out = []
++    for i, age in enumerate((1800, 3 * 3600, 26 * 3600)):
++        sid = f"{i + 1:02x}" * 32
++        out.append({"time": _iso(-age), "paths": ["/data"], "hostname": "mc-backup", "tags": ["atm10"],
++                    "id": sid, "short_id": sid[:8],
++                    "summary": {"total_bytes_processed": 2_000_000_000 + i, "data_added_packed": 34_000_000 * (i + 1)}})
++    return out
++
++
+ class World:
+     def __init__(self, tmp):
+         self.sent, self.cmds, self.rcon, self.next_id = [], [], [], 100
++        self.restore_dir = tmp / "mc-restore"
++        self.restore_dir.mkdir()
++        self.snaps = make_snaps()
++        self.backup_calls = []
++        self.backup_exec = self.default_backup_exec
+         self.state = {}
+         self.mc_dir = tmp / "mcdata"
+         self.mc_log = []          # [(iso-время с наносекундами, текст сообщения)]
+@@ -124,7 +146,9 @@
+             "State": {"Status": c["state"], "Running": running, "ExitCode": 0,
+                       "StartedAt": "2026-01-01T09:12:39.083289091Z",
+                       **({"Health": {"Status": "healthy"}} if "healthy" in c["status"] else {})},
+-            "Mounts": [{"Destination": "/data", "Source": str(self.mc_dir)}] if mc else [],
++            "Mounts": ([{"Destination": "/data", "Source": str(self.mc_dir)}] if mc else [])
++                      + ([{"Destination": "/restore", "Source": str(self.restore_dir)}]
++                         if c["name"] == "mc-backup" and not getattr(self, "no_restore_mount", False) else []),
+             "NetworkSettings": {"Ports": {"25565/tcp": [{"HostIp": "0.0.0.0", "HostPort": "25565"}]} if mc else {},
+                                 "Networks": {"bridge": {"IPAddress": "172.18.0.5"}}}}
+ 
+@@ -154,6 +178,9 @@
+                 out = "\n".join(f"{ts} {msg}" for ts, msg in self.mc_log) if name == "atm10" else ""
+             else:
+                 out = MC_LOG_BODY if name == "atm10" else "line one\nERROR: sample failure\nline three\n"
++        elif c[:2] == ["docker", "exec"] and c[2] == "mc-backup":
++            self.backup_calls.append(c[3:])
++            out, rc = self.backup_exec(c[3:])
+         elif c[:2] == ["docker", "exec"]:
+             out, rc = self._rcon(c)
+         elif c[:2] in (["docker", "restart"], ["docker", "stop"], ["docker", "start"]):
+@@ -184,6 +211,31 @@
+                               "temperature": {"current": 40}, "power_on_time": {"hours": 100}})
+         return subprocess.CompletedProcess(cmd, rc, out, err)
+ 
++    def default_backup_exec(self, args):
++        """Подставной restic внутри контейнера mc-backup."""
++        if args[0] == "restic" and args[1] == "snapshots":
++            return json.dumps(self.snaps), 0
++        if args[0] == "restic" and args[1] == "stats":
++            return json.dumps({"total_size": 1288490188, "snapshots_count": len(self.snaps)}), 0
++        if args[0] == "restic" and args[1] == "restore":
++            target = args[args.index("--target") + 1]
++            host = self.restore_dir / target.split("/restore/", 1)[1]
++            for i, a in enumerate(args):
++                if a == "--include":
++                    path = host / args[i + 1].lstrip("/")
++                    if path.name.endswith(".mca"):
++                        path.parent.mkdir(parents=True, exist_ok=True)
++                        path.write_bytes(b"x")
++                    else:
++                        path.mkdir(parents=True, exist_ok=True)
++            return "Summary: Restored 3 files", 0
++        if args[:2] == ["backup", "now"]:
++            self.snaps.insert(0, dict(self.snaps[0], time=_iso(0), id="ff" * 32, short_id="ffffffff"))
++            return "Backup complete", 0
++        if args[0] == "chown":
++            return "", 0
++        return "", 1
++
+     def _rcon(self, c):
+         name, args = c[2], c[4:]
+         self.rcon.append(args)
+@@ -279,6 +331,7 @@
+         if name.startswith("homebot") and hasattr(mod, "DB_PATH"):
+             monkeypatch.setattr(mod, "DB_PATH", path)
+     db.init_db()
++    w.real_run = subprocess.run  # настоящий запуск процессов (для тестов с настоящим restic)
+     monkeypatch.setattr(subprocess, "run", lambda cmd, *a, **k: w.run(cmd, **k))
+     monkeypatch.setattr(requests, "post", w.post)
+     monkeypatch.setattr(requests, "get", w.get)
+@@ -299,6 +352,8 @@
+                 "motd": "ATM10 Sky", "mods": None, "secure_chat": False, "latency_ms": 12}
+     monkeypatch.setattr(mcping, "slp", fake_slp)
+     panel.STATE.update(id=None, kind="text")
++    from homebot import backups
++    backups.forget_cache()
+     minecraft.CACHE.clear()
+     minecraft.STATE.clear()
+     return w

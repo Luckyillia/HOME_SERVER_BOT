@@ -99,6 +99,7 @@ class World:
         self.mc_listening = True
         self.rcon.clear()
         self.cmds.clear()
+        self.ha, self.ha_calls = self._ha_default(), []
 
     def _make_mc_files(self):
         d = self.mc_dir
@@ -311,9 +312,54 @@ class World:
             return "", 0
         return "Unknown or incomplete command, see below for error", 0
 
+    # ---- Home Assistant (чайник)
+    HA_P = "kukhnia_kettle"
+
+    def _ha_default(self):
+        p = self.HA_P
+
+        def st(eid, state, **attrs):
+            return {"entity_id": eid, "state": state, "attributes": attrs}
+        items = [
+            st(f"sensor.{p}_current_temperature", "67.0"),
+            st(f"sensor.{p}_current_temperature_2", "0.0"),     # двойник из профиля: бот его не читает
+            st(f"sensor.{p}_status", "standby"),
+            st(f"select.{p}_work_mode", "temp_setting"),
+            st(f"number.{p}_temperature", "100.0", min=40, max=100, step=1),
+            st(f"number.{p}_temperature_2", "90.6", min=90.5, max=100, step=1),
+            st(f"number.{p}_heat_preservation_time", "0.0", min=0, max=1440, step=5),
+            st(f"switch.{p}_start", "off"),
+            st(f"switch.{p}_heat_preservation", "off"),
+            st("sun.sun", "below_horizon"),
+        ]
+        return {s["entity_id"]: s for s in items}
+
+    def _ha_auth(self, kw):
+        return (kw.get("headers") or {}).get("Authorization") == "Bearer t"
+
+    def _ha_apply(self, domain, service, data):
+        eid, p = data["entity_id"], self.HA_P
+        if domain == "number" and service == "set_value":
+            self.ha[eid]["state"] = str(float(data["value"]))
+        elif domain == "select" and service == "select_option":
+            self.ha[eid]["state"] = data["option"]
+        elif domain == "switch":
+            on = service == "turn_on"
+            self.ha[eid]["state"] = "on" if on else "off"
+            if eid == f"switch.{p}_start":
+                self.ha[f"sensor.{p}_status"]["state"] = "heating" if on else "standby"
+
     # ---- Telegram и HTTP
     def post(self, url, **kw):
         method = url.rsplit("/", 1)[1]
+        if "/api/services/" in url:  # Home Assistant: вызов службы
+            if not self._ha_auth(kw):
+                return Resp(401, {})
+            domain, service = url.rsplit("/api/services/", 1)[1].split("/")
+            data = dict(kw.get("json") or {})
+            self.ha_calls.append((domain, service, data))
+            self._ha_apply(domain, service, data)
+            return Resp(200, [])
         if "/api/auth" in url:
             return Resp(200, {"session": {"sid": "s"}})
         payload = kw.get("json") or kw.get("data") or {}
@@ -324,6 +370,10 @@ class World:
         return Resp(200, {"ok": True, "result": True})
 
     def get(self, url, **kw):
+        if url.endswith("/api/states"):  # Home Assistant: все состояния
+            if not self._ha_auth(kw):
+                return Resp(401, {})
+            return Resp(200, list(self.ha.values()))
         if "/api/server/version" in url:
             return Resp(200, {"major": 2, "minor": 1, "patch": 0})
         if "/api/server/statistics" in url:
@@ -377,7 +427,7 @@ class World:
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     import requests
-    from homebot import db, dockerx, integrations, mcping, minecraft, panel
+    from homebot import db, dockerx, integrations, kettle, mcping, minecraft, panel
     w = World(tmp_path)
     path = str(tmp_path / "bot.db")
     for name, mod in list(sys.modules.items()):
@@ -397,6 +447,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(integrations, "IMMICH_KEY", "k")
     monkeypatch.setattr(integrations, "PIHOLE_URL", "http://127.0.0.1:8081")
     monkeypatch.setattr(integrations, "PIHOLE_PASSWORD", "")
+    monkeypatch.setattr(kettle, "HA_TOKEN", "t")
+    monkeypatch.setattr(kettle, "HA_URL", "http://127.0.0.1:8123")
 
     def fake_slp(host, port, timeout=4):
         if not w.mc_listening:
