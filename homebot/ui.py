@@ -253,6 +253,18 @@ def s_reminders(arg):
 
 # ---- Чайник (Home Assistant)
 
+def _kback():
+    return [B("☕ Чайник", "s:kettle:")]
+
+
+def _kettle_state(title):
+    """(состояние, None) или (None, (текст ошибки, кнопки)) для экранов чайника."""
+    try:
+        return kettle.read(), None
+    except kettle.KettleError as e:
+        return None, (f"{title}\n\n❌ {esc(e)}", [_kback()])
+
+
 @screen("kettle")
 def s_kettle(arg):
     try:
@@ -264,9 +276,88 @@ def s_kettle(arg):
         if k["busy"]:
             rows.append([B("⏹ Стоп", "x:kstop")])
         else:
+            rows.append([B("▶️ Запустить как настроено", "x:kgo")])
             temps = [t for t in kettle.PRESETS if k["tmin"] <= t <= k["tmax"]]
             rows += rows_of([B(f"🔥 {t} °C", f"x:kst:{t}") for t in temps], 3)
+        rows.append([B("⚙️ Режим", "s:kmode:"), B("🎯 Температуры", "s:ktemp:"), B("♨️ Тепло", "s:kkeep:")])
+    rows.append([B("🔎 Все параметры", "s:kall:")])
     return kettle.screen_text(k), rows
+
+
+@screen("kmode")
+def s_kmode(arg):
+    k, err = _kettle_state("⚙️ <b>Режим работы</b>")
+    if err:
+        return err
+    cur = k["mode"]
+    lines = ["⚙️ <b>Режим работы</b>", "", f"Сейчас: <b>{kettle.mode_label(cur)}</b>", "",
+             "Режим применяется кнопкой «▶️ Запустить как настроено». Кнопки температур на главном экране "
+             "сами включают «нагрев до заданной». Как именно работает каждый режим, решает сам чайник."]
+    rows = [[B(("• " if m == cur else "") + (kettle.MODES.get(m) or m), f"x:kmode:{m}")]
+            for m in k["mode_options"]]
+    rows.append(_kback())
+    return "\n".join(lines), rows
+
+
+@screen("ktemp")
+def s_ktemp(arg):
+    k, err = _kettle_state("🎯 <b>Температуры</b>")
+    if err:
+        return err
+    lines, rows = ["🎯 <b>Температуры</b>", ""], []
+    for name, spec in kettle.NUMBERS.items():
+        n = k["nums"].get(name)
+        if spec["screen"] != "ktemp" or not n:
+            continue
+        lines.append(f"{spec['icon']} {spec['label']}: <b>{kettle.fmt_n(n['value'])} {spec['unit']}</b>")
+        vals = [v for v in spec["presets"]
+                if (n["min"] is None or v >= n["min"]) and (n["max"] is None or v <= n["max"])]
+        rows += rows_of([B(("• " if n["value"] == v else "") + f"{spec['icon']} {v}", f"x:kset:{name}:{v}")
+                         for v in vals], 3)
+    q = k["quick"]
+    if q:
+        spec = kettle.SELECTS["quick_heat_temperature"]
+        shown = q["value"] if q["value"] in q["options"] else "не задана"
+        lines.append(f"{spec['icon']} {spec['label']}: <b>{esc(shown)}</b>")
+        rows += rows_of([B(("• " if q["value"] == o else "") + f"{spec['icon']} {o}",
+                           f"x:ksel:quick_heat_temperature:{o}") for o in q["options"]], 3)
+    lines += ["", "Кнопки только задают параметры, чайник они не включают."]
+    rows.append(_kback())
+    return "\n".join(lines), rows
+
+
+@screen("kkeep")
+def s_kkeep(arg):
+    k, err = _kettle_state("♨️ <b>Поддержание тепла</b>")
+    if err:
+        return err
+    spec = kettle.NUMBERS["heat_preservation_time"]
+    n = k["nums"].get("heat_preservation_time")
+    lines = ["♨️ <b>Поддержание тепла</b>", "", f"Сейчас: <b>{'включено' if k['keep'] else 'выключено'}</b>"]
+    rows = []
+    if k["keep_known"]:
+        rows.append([B("⏸ Выключить" if k["keep"] else "▶️ Включить", "x:kkeep")])
+    if n:
+        lines.append(f"Время: <b>{kettle.fmt_n(n['value'])} {spec['unit']}</b>")
+        vals = [v for v in spec["presets"]
+                if (n["min"] is None or v >= n["min"]) and (n["max"] is None or v <= n["max"])]
+
+        def label(v):
+            return f"{v // 60} ч" if v >= 60 else f"{v} мин"
+        rows += rows_of([B(("• " if n["value"] == v else "") + label(v), f"x:kset:heat_preservation_time:{v}")
+                         for v in vals], 3)
+    lines += ["", "Время задаётся в минутах."]
+    rows.append(_kback())
+    return "\n".join(lines), rows
+
+
+@screen("kall")
+def s_kall(arg):
+    try:
+        text = kettle.all_text()
+    except kettle.KettleError as e:
+        text = f"🔎 <b>Параметры чайника</b>\n\n❌ {esc(e)}"
+    return text, [_kback()]
 
 
 # ------------------------------------------------------------ команды
@@ -525,7 +616,7 @@ def handle_action(mid, cb_id, data):
         reply(ASK_PROMPTS[p[1]])
     elif cmd == "wake":
         reply(network.wake_text())
-    elif cmd == "kst":  # чайник: подтверждение перед включением
+    elif cmd == "kst":  # чайник: нагрев до температуры, сначала подтверждение
         try:
             t = kettle.check_temp(p[1] if len(p) > 1 else "")
         except kettle.KettleError as e:
@@ -536,8 +627,29 @@ def handle_action(mid, cb_id, data):
                            {"inline_keyboard": [[B("✅ Включить", f"x:ksy:{t}"), B("✖ Отмена", "s:kettle:")]]})
     elif cmd == "ksy":
         refresh(mid, "kettle", "", kettle.safe(kettle.start, p[1] if len(p) > 1 else ""))
+    elif cmd == "kgo":  # чайник: запуск с текущими настройками, сначала подтверждение
+        try:
+            k = kettle.go_check()
+        except kettle.KettleError as e:
+            refresh(mid, "kettle", "", f"❌ {esc(e)}")
+        else:
+            panel.put_text("❓ Запустить чайник?\n" + kettle.go_summary(k) + "\n⚠️ Проверь, что в нём есть вода.",
+                           {"inline_keyboard": [[B("✅ Запустить", "x:kgy"), B("✖ Отмена", "s:kettle:")]]})
+    elif cmd == "kgy":
+        refresh(mid, "kettle", "", kettle.safe(kettle.go))
     elif cmd == "kstop":
         refresh(mid, "kettle", "", kettle.safe(kettle.stop))
+    elif cmd == "kmode":
+        refresh(mid, "kmode", "", kettle.safe(kettle.set_mode, p[1] if len(p) > 1 else ""))
+    elif cmd == "kset":
+        name = p[1] if len(p) > 1 else ""
+        back = kettle.NUMBERS.get(name, {}).get("screen", "ktemp")
+        refresh(mid, back, "", kettle.safe(kettle.set_number, name, p[2] if len(p) > 2 else ""))
+    elif cmd == "ksel":
+        refresh(mid, "ktemp", "", kettle.safe(kettle.set_select, p[1] if len(p) > 1 else "",
+                                              p[2] if len(p) > 2 else ""))
+    elif cmd == "kkeep":
+        refresh(mid, "kkeep", "", kettle.safe(kettle.toggle_keep))
     elif cmd == "kb":
         set_keyboard(not keyboard_enabled())
 
